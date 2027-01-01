@@ -25,6 +25,25 @@ export async function getNetworkInfo() {
   return { bridgeId, localIps };
 }
 
+function attributeValues(attrs, name) {
+  const raw = attrs?.[name];
+  if (raw === undefined || raw === null) return [];
+  const values = Array.isArray(raw) ? raw : [raw];
+  return values.map((item) => item && typeof item === "object" && "value" in item ? item.value : item).filter((value) => value !== undefined && value !== null);
+}
+
+async function getCupsOptions(queue) {
+  const options = [];
+  try {
+    const { stdout } = await execFileAsync("lpoptions", ["-p", queue, "-l"]);
+    for (const line of shellOutput(stdout).split("\n")) {
+      const match = line.match(/^([^/]+)\/([^:]+):\s*(.+)$/);
+      if (match) options.push({ name: match[1], label: match[2], choices: match[3].split(/\s+/).filter(Boolean) });
+    }
+  } catch {}
+  return options;
+}
+
 export async function discoverCups() {
   const printers = [];
   try {
@@ -32,16 +51,23 @@ export async function discoverCups() {
     for (const line of shellOutput(stdout).split("\n")) {
       const match = line.match(/^device for ([^:]+):\s+(.+)$/);
       if (!match) continue;
+      const queue = match[1];
       const uri = match[2].trim();
       const ipMatch = uri.match(/(?:ipp|http|https):\/\/([^/:]+)/i);
+      const ipAddress = ipMatch?.[1] || null;
+      const options = await getCupsOptions(queue);
+      const ippDetails = ipAddress ? await queryIpp(uri, ipAddress) : null;
+      const { id: _ippId, protocol: _ippProtocol, target: _ippTarget, uri: _ippUri, ipAddress: _ippIp, name: _ippName, ...details } = ippDetails || {};
       printers.push({
-        id: `cups:${match[1]}`,
-        name: match[1],
+        id: `cups:${queue}`,
+        name: queue,
         protocol: "CUPS",
-        target: match[1],
+        target: queue,
         uri,
-        ipAddress: ipMatch?.[1] || null,
-        capabilities: ["copies", "sides", "media", "print-color-mode"]
+        ipAddress,
+        capabilities: ["copies", "sides", "media", "print-color-mode", "duplex", "scaling"],
+        options,
+        ...details
       });
     }
   } catch (error) {
@@ -50,8 +76,17 @@ export async function discoverCups() {
   return printers;
 }
 
-async function queryIpp(ip) {
-  const uri = `ipp://${ip}:631/ipp/print`;
+async function queryIpp(uri, ip) {
+  const primary = await queryIppOnce(uri, ip);
+  if (primary) return primary;
+  if (uri.startsWith("ipp://")) {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+    return queryIppOnce(uri.replace(/^ipp:/, "ipps:"), ip);
+  }
+  return null;
+}
+
+async function queryIppOnce(uri, ip) {
   return new Promise((resolve) => {
     const printer = new ipp.Printer(uri, {});
     const timeout = setTimeout(() => resolve(null), 1400);
@@ -59,21 +94,38 @@ async function queryIpp(ip) {
       printer.execute("Get-Printer-Attributes", {
         "operation-attributes-tag": {
           "requesting-user-name": "RemotePhotoPrint",
-          "requested-attributes": ["printer-name", "printer-uri-supported", "printer-make-and-model", "document-format-supported", "sides-supported", "media-supported", "print-color-mode-supported"]
+          "requested-attributes": ["printer-name", "printer-uri-supported", "printer-make-and-model", "document-format-supported", "sides-supported", "media-supported", "print-color-mode-supported", "printer-state", "printer-state-reasons", "marker-names", "marker-colors", "marker-types", "marker-levels", "marker-low-levels", "marker-high-levels", "printer-info", "printer-location"]
         }
       }, (error, response) => {
         clearTimeout(timeout);
         if (error) return resolve(null);
         const attrs = response?.["printer-attributes-tag"] || {};
+        const names = attributeValues(attrs, "marker-names");
+        const colors = attributeValues(attrs, "marker-colors");
+        const types = attributeValues(attrs, "marker-types");
+        const levels = attributeValues(attrs, "marker-levels");
+        const lows = attributeValues(attrs, "marker-low-levels");
+        const highs = attributeValues(attrs, "marker-high-levels");
+        const inkLevels = levels.map((level, index) => ({ name: names[index] || `Marker ${index + 1}`, color: colors[index] || "", type: types[index] || "", level, low: lows[index], high: highs[index] }));
+        const formats = attributeValues(attrs, "document-format-supported");
         resolve({
           id: `ipp:${ip}:631`,
-          name: attrs["printer-name"]?.[0]?.value || `IPP Printer ${ip}`,
+          name: attributeValues(attrs, "printer-name")[0] || `IPP Printer ${ip}`,
           protocol: "IPP",
           target: uri,
           uri,
           ipAddress: ip,
-          makeModel: attrs["printer-make-and-model"]?.[0]?.value || "Unknown",
-          capabilities: attrs["document-format-supported"]?.map((item) => item.value) || ["application/pdf", "image/jpeg"]
+          makeModel: attributeValues(attrs, "printer-make-and-model")[0] || "Unknown",
+          printerInfo: attributeValues(attrs, "printer-info")[0] || "",
+          printerLocation: attributeValues(attrs, "printer-location")[0] || "",
+          printerState: attributeValues(attrs, "printer-state")[0] || "unknown",
+          printerStateReasons: attributeValues(attrs, "printer-state-reasons"),
+          mediaSupported: attributeValues(attrs, "media-supported"),
+          sidesSupported: attributeValues(attrs, "sides-supported"),
+          colorModesSupported: attributeValues(attrs, "print-color-mode-supported"),
+          documentFormats: formats,
+          inkLevels,
+          capabilities: formats.length ? formats : ["application/pdf", "image/jpeg"]
         });
       });
     } catch {
@@ -92,7 +144,10 @@ export async function discoverIpp(subnet) {
   const found = [];
   for (let start = 1; start < 255; start += batchSize) {
     const batch = [];
-    for (let host = start; host < Math.min(start + batchSize, 255); host += 1) batch.push(queryIpp(`${prefix}.${host}`));
+    for (let host = start; host < Math.min(start + batchSize, 255); host += 1) {
+      const ip = `${prefix}.${host}`;
+      batch.push(queryIpp(`ipp://${ip}:631/ipp/print`, ip));
+    }
     const results = await Promise.all(batch);
     found.push(...results.filter(Boolean));
   }
@@ -111,7 +166,9 @@ export async function discoverPrinters(subnet) {
 }
 
 export async function printWithCups(target, filePath, settings) {
-  const args = ["-d", target, "-o", `media=${settings.pictureSize || "A4"}`, "-o", `orientation-requested=${settings.orientation === "landscape" ? 4 : 3}`, "-o", `print-color-mode=${settings.greyscale ? "monochrome" : "color"}`, "-n", String(settings.copies || 1), filePath];
+  const duplex = settings.duplex === "long-edge" ? "two-sided-long-edge" : settings.duplex === "short-edge" ? "two-sided-short-edge" : "one-sided";
+  const scaling = settings.scaling === "none" ? "none" : settings.scaling === "fill" ? "fill" : "fit";
+  const args = ["-d", target, "-o", `media=${settings.media && settings.media !== "auto" ? settings.media : settings.pictureSize || "A4"}`, "-o", `orientation-requested=${settings.orientation === "landscape" ? 4 : 3}`, "-o", `print-color-mode=${settings.greyscale ? "monochrome" : "color"}`, "-o", `sides=${duplex}`, "-o", `fit-to-page=${scaling === "fit" ? "true" : "false"}`, "-o", `collate=${settings.collate ? "true" : "false"}`, "-o", `outputorder=${settings.reverse ? "reverse" : "normal"}`, "-n", String(settings.copies || 1), filePath];
   const { stdout, stderr } = await execFileAsync("lp", args);
   return { jobId: shellOutput(stdout) || shellOutput(stderr), protocol: "CUPS", status: "submitted" };
 }
@@ -128,7 +185,8 @@ export async function printWithIpp(target, buffer, settings) {
       copies: Number(settings.copies || 1),
       "orientation-requested": settings.orientation === "landscape" ? 4 : 3,
       "print-color-mode": settings.greyscale ? "monochrome" : "color",
-      media: settings.pictureSize || "iso_a4_210x297mm"
+      sides: settings.duplex === "long-edge" ? "two-sided-long-edge" : settings.duplex === "short-edge" ? "two-sided-short-edge" : "one-sided",
+      media: settings.media && settings.media !== "auto" ? settings.media : settings.pictureSize || "iso_a4_210x297mm"
     },
     data: buffer
   };
