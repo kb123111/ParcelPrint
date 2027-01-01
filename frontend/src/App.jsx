@@ -1,5 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { ArrowLeft, ChevronRight, CircleAlert, Cloud, Copy, ImagePlus, LoaderCircle, Plus, Printer, RefreshCw, ScanLine, Settings2, Wifi, WifiOff } from "lucide-react";
+
+const StoragePermission = registerPlugin("StoragePermission");
 
 const defaultSettings = { pictureSize: "4x6", greyscale: false, copies: 1, orientation: "portrait", range: "all", collate: true, reverse: false, duplex: "one-sided", scaling: "fit", media: "auto" };
 const serverUrl = (import.meta.env.VITE_PRINT_SERVER_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -85,9 +88,19 @@ function PrintScreen({ printer, navigate, setError, mode }) {
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
   const [activeTab, setActiveTab] = useState("General");
+  const fileInputRef = useRef(null);
   const update = (key, value) => setSettings((current) => ({ ...current, [key]: value }));
+  const chooseFile = async (accept) => {
+    if (Capacitor.getPlatform() === "android") {
+      await StoragePermission.requestStorage().catch(() => {});
+    }
+    if (fileInputRef.current) {
+      fileInputRef.current.accept = accept;
+      fileInputRef.current.click();
+    }
+  };
   const submit = async () => {
-    if (!file) return setError("Choose a photo first.");
+    if (!file) return setError("Choose a file first.");
     setSubmitting(true); setError(""); setResult(null);
     try {
       if (mode !== "live") throw new Error("Local print server is offline");
@@ -110,7 +123,7 @@ function PrintScreen({ printer, navigate, setError, mode }) {
         {activeTab === "Page Setup" && <div className="dialog-grid"><label>Media<select value={settings.media} onChange={(event) => update("media", event.target.value)}><option value="auto">Auto</option><option value="4x6">4 x 6</option><option value="5x7">5 x 7</option><option value="A4">A4</option>{(printer?.mediaSupported || []).map((item) => <option key={item} value={item}>{item}</option>)}</select></label><label>Picture size<select value={settings.pictureSize} onChange={(event) => update("pictureSize", event.target.value)}><option>4x6</option><option>5x7</option><option>A4</option></select></label><label>Orientation<div className="segmented"><button className={settings.orientation === "portrait" ? "active" : ""} onClick={() => update("orientation", "portrait")}>Portrait</button><button className={settings.orientation === "landscape" ? "active" : ""} onClick={() => update("orientation", "landscape")}>Landscape</button></div></label><label>Scaling<select value={settings.scaling} onChange={(event) => update("scaling", event.target.value)}><option value="fit">Fit</option><option value="fill">Fill</option><option value="none">Actual size</option></select></label></div>}
         {activeTab === "Job" && <div className="dialog-grid"><label>Duplex<select value={settings.duplex} onChange={(event) => update("duplex", event.target.value)}><option value="one-sided">One-sided</option><option value="long-edge">Two-sided long edge</option><option value="short-edge">Two-sided short edge</option></select></label><label><span>Collate</span><input type="checkbox" checked={settings.collate} onChange={(event) => update("collate", event.target.checked)}/></label><label><span>Reverse pages</span><input type="checkbox" checked={settings.reverse} onChange={(event) => update("reverse", event.target.checked)}/></label></div>}
         {activeTab === "Colour" && <div className="dialog-grid"><label>Colour<div className="segmented"><button className={!settings.greyscale ? "active" : ""} onClick={() => update("greyscale", false)}>Colour</button><button className={settings.greyscale ? "active" : ""} onClick={() => update("greyscale", true)}>Greyscale</button></div></label></div>}
-        {activeTab === "Advanced" && <div className="dialog-grid"><label>Photo<input type="file" accept="image/*" onChange={(event) => setFile(event.target.files?.[0] || null)}/></label><div className="file-name">{file ? file.name : "No file selected"}</div></div>}
+        {activeTab === "Advanced" && <div className="dialog-grid"><div className="file-actions"><button onClick={() => chooseFile("image/*")}>Photo</button><button onClick={() => chooseFile("*/*")}>Document / Any File</button></div><input ref={fileInputRef} className="hidden-file" type="file" accept="*/*" onChange={(event) => setFile(event.target.files?.[0] || null)}/><div className="file-name">{file ? file.name : ""}</div></div>}
       </div>
       {result && <div className="success"><Wifi size={20}/><div><b>Submitted</b><p>{result.protocol} · {result.jobId} · {result.status}</p></div></div>}
     </div>

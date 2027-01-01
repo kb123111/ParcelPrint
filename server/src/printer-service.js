@@ -168,18 +168,20 @@ export async function discoverPrinters(subnet) {
 export async function printWithCups(target, filePath, settings) {
   const duplex = settings.duplex === "long-edge" ? "two-sided-long-edge" : settings.duplex === "short-edge" ? "two-sided-short-edge" : "one-sided";
   const scaling = settings.scaling === "none" ? "none" : settings.scaling === "fill" ? "fill" : "fit";
-  const args = ["-d", target, "-o", `media=${settings.media && settings.media !== "auto" ? settings.media : settings.pictureSize || "A4"}`, "-o", `orientation-requested=${settings.orientation === "landscape" ? 4 : 3}`, "-o", `print-color-mode=${settings.greyscale ? "monochrome" : "color"}`, "-o", `sides=${duplex}`, "-o", `fit-to-page=${scaling === "fit" ? "true" : "false"}`, "-o", `collate=${settings.collate ? "true" : "false"}`, "-o", `outputorder=${settings.reverse ? "reverse" : "normal"}`, "-n", String(settings.copies || 1), filePath];
+  const args = ["-d", target, "-o", `media=${settings.media && settings.media !== "auto" ? settings.media : settings.pictureSize || "A4"}`, "-o", `orientation-requested=${settings.orientation === "landscape" ? 4 : 3}`, "-o", `print-color-mode=${settings.greyscale ? "monochrome" : "color"}`, "-o", `sides=${duplex}`, "-o", `fit-to-page=${scaling === "fit" ? "true" : "false"}`, "-o", `collate=${settings.collate ? "true" : "false"}`, "-o", `outputorder=${settings.reverse ? "reverse" : "normal"}`, "-n", String(settings.copies || 1)];
+  if (settings.range === "pages" && settings.pages) args.push("-P", settings.pages);
+  args.push(filePath);
   const { stdout, stderr } = await execFileAsync("lp", args);
   return { jobId: shellOutput(stdout) || shellOutput(stderr), protocol: "CUPS", status: "submitted" };
 }
 
-export async function printWithIpp(target, buffer, settings) {
+export async function printWithIpp(target, buffer, settings, documentFormat = "image/jpeg") {
   const printer = new ipp.Printer(target, {});
   const message = {
     "operation-attributes-tag": {
       "requesting-user-name": "RemotePhotoPrint",
-      "job-name": "Remote Photo Print",
-      "document-format": "image/jpeg"
+      "job-name": "Remote Print",
+      "document-format": documentFormat
     },
     "job-attributes-tag": {
       copies: Number(settings.copies || 1),
