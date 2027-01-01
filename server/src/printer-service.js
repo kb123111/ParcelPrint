@@ -56,7 +56,7 @@ export async function discoverCups() {
       const ipMatch = uri.match(/(?:ipp|http|https):\/\/([^/:]+)/i);
       const ipAddress = ipMatch?.[1] || null;
       const options = await getCupsOptions(queue);
-      const ippDetails = ipAddress ? await queryIpp(uri, ipAddress) : null;
+      const ippDetails = ipAddress ? await queryIpp(uri, ipAddress, true) : null;
       const { id: _ippId, protocol: _ippProtocol, target: _ippTarget, uri: _ippUri, ipAddress: _ippIp, name: _ippName, ...details } = ippDetails || {};
       printers.push({
         id: `cups:${queue}`,
@@ -76,10 +76,10 @@ export async function discoverCups() {
   return printers;
 }
 
-async function queryIpp(uri, ip) {
+async function queryIpp(uri, ip, allowIppsFallback = false) {
   const primary = await queryIppOnce(uri, ip);
   if (primary) return primary;
-  if (uri.startsWith("ipp://")) {
+  if (allowIppsFallback && uri.startsWith("ipp://")) {
     process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
     return queryIppOnce(uri.replace(/^ipp:/, "ipps:"), ip);
   }
