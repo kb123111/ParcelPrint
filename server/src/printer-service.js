@@ -55,9 +55,6 @@ export async function discoverCups() {
       const uri = match[2].trim();
       const ipMatch = uri.match(/(?:ipp|http|https):\/\/([^/:]+)/i);
       const ipAddress = ipMatch?.[1] || null;
-      const options = await getCupsOptions(queue);
-      const ippDetails = ipAddress ? await queryIpp(uri, ipAddress, true) : null;
-      const { id: _ippId, protocol: _ippProtocol, target: _ippTarget, uri: _ippUri, ipAddress: _ippIp, name: _ippName, ...details } = ippDetails || {};
       printers.push({
         id: `cups:${queue}`,
         name: queue,
@@ -66,8 +63,7 @@ export async function discoverCups() {
         uri,
         ipAddress,
         capabilities: ["copies", "sides", "media", "print-color-mode", "duplex", "scaling"],
-        options,
-        ...details
+        options: []
       });
     }
   } catch (error) {
@@ -133,6 +129,13 @@ async function queryIppOnce(uri, ip) {
       resolve(null);
     }
   });
+}
+
+export async function enrichCupsPrinter(printer) {
+  const options = await getCupsOptions(printer.target || printer.name);
+  const ippDetails = printer.ipAddress ? await queryIpp(printer.uri, printer.ipAddress, true) : null;
+  const { id: _ippId, protocol: _ippProtocol, target: _ippTarget, uri: _ippUri, ipAddress: _ippIp, name: _ippName, ...details } = ippDetails || {};
+  return { ...printer, options, ...details };
 }
 
 export async function discoverIpp(subnet) {

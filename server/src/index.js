@@ -10,7 +10,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { copyFile, mkdir, readFile, rm, unlink } from "node:fs/promises";
 import { assignTunnel, listPrinters, readStore, savePrinter } from "./store.js";
-import { discoverPrinters, getNetworkInfo, printWithCups, printWithIpp } from "./printer-service.js";
+import { discoverPrinters, enrichCupsPrinter, getNetworkInfo, printWithCups, printWithIpp } from "./printer-service.js";
 
 const app = express();
 const upload = multer({ dest: tmpdir(), limits: { fileSize: 100 * 1024 * 1024 } });
@@ -77,8 +77,9 @@ app.post("/api/printers/save", async (request, response) => {
   try {
     const network = await getNetworkInfo();
     const tunnelUrl = await assignTunnel(network.bridgeId, await resolveNgrokUrl() || `http://localhost:${port}`);
+    const requestPrinter = request.body.protocol === "CUPS" ? await enrichCupsPrinter(request.body) : request.body;
     const printer = await savePrinter({
-      ...request.body,
+      ...requestPrinter,
       id: request.body.id || randomUUID(),
       bridgeId: network.bridgeId,
       tunnelUrl,
