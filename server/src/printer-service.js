@@ -166,7 +166,8 @@ export async function discoverPrinters(subnet) {
 export async function printWithCups(target, filePath, settings) {
   const duplex = settings.duplex === "long-edge" ? "two-sided-long-edge" : settings.duplex === "short-edge" ? "two-sided-short-edge" : "one-sided";
   const scaling = settings.scaling === "none" ? "none" : settings.scaling === "fill" ? "fill" : "fit";
-  const args = ["-d", target, "-o", `media=${settings.media && settings.media !== "auto" ? settings.media : settings.pictureSize || "A4"}`, "-o", `orientation-requested=${settings.orientation === "landscape" ? 4 : 3}`, "-o", `print-color-mode=${settings.greyscale ? "monochrome" : "color"}`, "-o", `sides=${duplex}`, "-o", `fit-to-page=${scaling === "fit" ? "true" : "false"}`, "-o", `collate=${settings.collate ? "true" : "false"}`, "-o", `outputorder=${settings.reverse ? "reverse" : "normal"}`, "-n", String(settings.copies || 1)];
+  const priority = settings.priority === "urgent" ? 100 : settings.priority === "high" ? 75 : settings.priority === "low" ? 25 : 50;
+  const args = ["-d", target, "-q", String(priority), "-o", `media=${settings.media && settings.media !== "auto" ? settings.media : settings.pictureSize || "A4"}`, "-o", `orientation-requested=${settings.orientation === "landscape" ? 4 : 3}`, "-o", `print-color-mode=${settings.greyscale ? "monochrome" : "color"}`, "-o", `sides=${duplex}`, "-o", `fit-to-page=${scaling === "fit" ? "true" : "false"}`, "-o", `collate=${settings.collate ? "true" : "false"}`, "-o", `outputorder=${settings.reverse ? "reverse" : "normal"}`, "-n", String(settings.copies || 1)];
   if (settings.range === "pages" && settings.pages) args.push("-P", settings.pages);
   args.push(filePath);
   const { stdout, stderr } = await execFileAsync("lp", args);
@@ -185,6 +186,7 @@ export async function printWithIpp(target, buffer, settings, documentFormat = "i
       copies: Number(settings.copies || 1),
       "orientation-requested": settings.orientation === "landscape" ? 4 : 3,
       "print-color-mode": settings.greyscale ? "monochrome" : "color",
+      "job-priority": settings.priority === "urgent" ? 100 : settings.priority === "high" ? 75 : settings.priority === "low" ? 25 : 50,
       sides: settings.duplex === "long-edge" ? "two-sided-long-edge" : settings.duplex === "short-edge" ? "two-sided-short-edge" : "one-sided",
       media: settings.media && settings.media !== "auto" ? settings.media : settings.pictureSize || "iso_a4_210x297mm"
     },

@@ -105,8 +105,8 @@ app.post("/api/print", upload.single("photo"), async (request, response) => {
     let documentFormat = isPdf ? "application/pdf" : mime;
     let convertedPdf;
     if (isImage) {
-      const width = settings.pictureSize === "4x6" ? 1800 : settings.pictureSize === "5x7" ? 2100 : 2480;
-      const height = settings.pictureSize === "4x6" ? 1200 : settings.pictureSize === "5x7" ? 3000 : 3508;
+      const sizeMap = { "3.5x5": [1400, 2000], "4x6": [1800, 1200], "5x7": [2100, 3000], "8x10": [2400, 3000], "A5": [1748, 2480], "A4": [2480, 3508], "Letter": [2550, 3300], "Legal": [2550, 4200] };
+      const [width, height] = sizeMap[settings.pictureSize] || [2480, 3508];
       const pipeline = sharp(request.file.path).rotate().resize(width, height, { fit: "inside", withoutEnlargement: false });
       if (settings.greyscale) pipeline.grayscale();
       buffer = await pipeline.jpeg({ quality: 92 }).toBuffer();
