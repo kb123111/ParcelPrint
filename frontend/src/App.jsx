@@ -33,6 +33,7 @@ function App() {
   const [screen, setScreen] = useState("home");
   const [printers, setPrinters] = useState(loadPrinters);
   const [selected, setSelected] = useState(null);
+  const [pendingFile, setPendingFile] = useState(null);
   const [mode, setMode] = useState("offline");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,7 +54,8 @@ function App() {
       {screen === "home" && <Home printers={printers} navigate={navigate} mode={mode} />}
       {screen === "discover" && <Discover savePrinter={savePrinter} mode={mode} setError={setError} busy={busy} setBusy={setBusy} />}
       {screen === "inspector" && <Inspector printer={selected} navigate={navigate} />}
-      {screen === "print" && <PrintScreen printer={selected} navigate={navigate} setError={setError} mode={mode} />}
+      {screen === "upload" && <UploadScreen printer={selected} navigate={navigate} setPendingFile={setPendingFile} setError={setError} />}
+      {screen === "print" && <PrintScreen printer={selected} pendingFile={pendingFile} setPendingFile={setPendingFile} navigate={navigate} setError={setError} mode={mode} />}
     </main>
   </div>;
 }
@@ -70,25 +72,47 @@ function Discover({ savePrinter, mode, setError, busy, setBusy }) {
   const [found, setFound] = useState([]);
   const [scanning, setScanning] = useState(false);
   const scan = async () => { setScanning(true); setError(""); try { if (mode !== "live") throw new Error("Local print server is offline"); const data = await api("/api/printers/discover", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) }); setFound(data.printers || []); } catch (error) { setError(`Discovery failed: ${error.message}`); setFound([]); } finally { setScanning(false); } };
-  useEffect(() => { scan(); }, []);
+  useEffect(() => { if (mode === "live") scan(); }, [mode]);
   const connect = async (printer) => { setBusy(true); setError(""); try { if (mode !== "live") throw new Error("Local print server is offline"); const data = await api("/api/printers/save", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(printer) }); savePrinter(data.printer); } catch (error) { setError(error.message); } finally { setBusy(false); } };
   return <section className="page narrow"><div className="page-heading"><div><p className="eyebrow">NETWORK DISCOVERY</p><h1>Add & Discover</h1><p>Scan the local Wi-Fi for IPP and CUPS devices.</p></div><button className="secondary" onClick={scan} disabled={scanning}><RefreshCw size={18} className={scanning ? "spin" : ""}/>Rescan</button></div><div className="scan-panel"><ScanLine size={38}/><div><h3>{scanning ? "Scanning local network..." : "Discovery complete"}</h3><p>IPP port 631 · CUPS queues · local IP extraction</p></div></div><div className="discover-list">{found.map((printer) => <div className="discover-row" key={printer.id}><div className="printer-icon small"><Printer size={20}/></div><div><h3>{printer.name}</h3><p>{printer.ipAddress || "CUPS queue"} · {printer.protocol}</p></div><button className="secondary" onClick={() => connect(printer)} disabled={busy}>{busy ? <LoaderCircle className="spin"/> : "Connect"}</button></div>)}{!scanning && found.length === 0 && mode === "live" && <div className="empty"><Printer size={24}/><p>No real printers found. Confirm CUPS queues or IPP port 631 access, then rescan.</p></div>}</div></section>;
 }
 
 function Inspector({ printer, navigate }) {
   if (!printer) return null;
-  return <section className="page"><button className="back" onClick={() => navigate("home")}><ArrowLeft size={18}/>Printer Hub</button><div className="inspector-head"><div className="printer-icon large"><Printer size={34}/></div><div><p className="eyebrow">PRINTER INSPECTOR</p><h1>{printer.name}</h1><p>{printer.makeModel || "Photo printer"}</p></div><button className="primary" onClick={() => navigate("print", printer)}><ImagePlus size={18}/>Upload & Print</button></div><div className="info-grid"><Info label="LOCAL IP" value={printer.ipAddress || printer.localIp || "—"}/><Info label="PROTOCOL" value={`${printer.protocol || "IPP"} / CUPS`}/><Info label="BRIDGE" value={printer.bridgeId || "wlan0"}/><Info label="TUNNEL" value={printer.tunnelUrl ? "Auto assigned" : "Pending"}/></div>{printer.printerState && <div className="panel state-panel"><h2>Printer state</h2><b>{printer.printerState}</b>{printer.printerStateReasons?.length > 0 && <p>{printer.printerStateReasons.join(", ")}</p>}</div>}{printer.inkLevels?.length > 0 && <div className="panel ink-panel"><h2>Ink / marker levels</h2>{printer.inkLevels.map((ink, index) => <div className="ink-row" key={`${ink.name}-${index}`}><span>{ink.name}{ink.color ? ` · ${ink.color}` : ""}</span><b>{ink.level}%</b><div><i style={{ width: `${Math.max(0, Math.min(100, ink.level))}%` }}/></div></div>)}</div>}{printer.options?.length > 0 && <div className="panel options-panel"><h2>CUPS queue options</h2>{printer.options.map((option) => <div className="option-row" key={option.name}><span>{option.label}</span><b>{option.choices.join(" · ")}</b></div>)}</div>}<div className="two-col"><div className="panel"><h2>Supported options</h2><div className="chips">{(printer.capabilities || ["A4", "4x6", "5x7", "Color", "Greyscale"]).map((item) => <span key={item}>{item}</span>)}</div></div><div className="panel"><h2>Recent print jobs</h2><div className="empty"><Copy size={24}/><p>No print jobs yet. Upload a photo to start.</p></div></div></div></section>;
+  return <section className="page"><button className="back" onClick={() => navigate("home")}><ArrowLeft size={18}/>Printer Hub</button><div className="inspector-head"><div className="printer-icon large"><Printer size={34}/></div><div><p className="eyebrow">PRINTER INSPECTOR</p><h1>{printer.name}</h1><p>{printer.makeModel || "Photo printer"}</p></div><button className="primary" onClick={() => navigate("upload", printer)}><ImagePlus size={18}/>Upload & Print</button></div><div className="info-grid"><Info label="LOCAL IP" value={printer.ipAddress || printer.localIp || "—"}/><Info label="PROTOCOL" value={`${printer.protocol || "IPP"} / CUPS`}/><Info label="BRIDGE" value={printer.bridgeId || "wlan0"}/><Info label="TUNNEL" value={printer.tunnelUrl ? "Auto assigned" : "Pending"}/></div>{printer.printerState && <div className="panel state-panel"><h2>Printer state</h2><b>{printer.printerState}</b>{printer.printerStateReasons?.length > 0 && <p>{printer.printerStateReasons.join(", ")}</p>}</div>}{printer.inkLevels?.length > 0 && <div className="panel ink-panel"><h2>Ink / marker levels</h2>{printer.inkLevels.map((ink, index) => <div className="ink-row" key={`${ink.name}-${index}`}><span>{ink.name}{ink.color ? ` · ${ink.color}` : ""}</span><b>{ink.level}%</b><div><i style={{ width: `${Math.max(0, Math.min(100, ink.level))}%` }}/></div></div>)}</div>}{printer.options?.length > 0 && <div className="panel options-panel"><h2>CUPS queue options</h2>{printer.options.map((option) => <div className="option-row" key={option.name}><span>{option.label}</span><b>{option.choices.join(" · ")}</b></div>)}</div>}<div className="two-col"><div className="panel"><h2>Supported options</h2><div className="chips">{(printer.capabilities || ["A4", "4x6", "5x7", "Color", "Greyscale"]).map((item) => <span key={item}>{item}</span>)}</div></div><div className="panel"><h2>Recent print jobs</h2><div className="empty"><Copy size={24}/><p>No print jobs yet. Upload a photo to start.</p></div></div></div></section>;
 }
 
 function Info({ label, value }) { return <div className="info"><span>{label}</span><b>{value}</b></div>; }
 
-function PrintScreen({ printer, navigate, setError, mode }) {
+function UploadScreen({ printer, navigate, setPendingFile, setError }) {
+  const inputRef = useRef(null);
+  const choose = async (accept) => {
+    if (Capacitor.getPlatform() === "android") await StoragePermission.requestStorage().catch(() => {});
+    if (inputRef.current) { inputRef.current.accept = accept; inputRef.current.click(); }
+  };
+  const selected = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return setError("Choose a file first.");
+    setPendingFile(file);
+    navigate("print", printer);
+  };
+  return <section className="upload-page"><button className="back" onClick={() => navigate("inspector", printer)}><ArrowLeft size={18}/>Printer Inspector</button><div className="upload-panel"><h1>Choose a file</h1><p>{printer?.name}</p><div className="upload-actions"><button onClick={() => choose("image/*")}><ImagePlus size={28}/>Photo</button><button onClick={() => choose("*/*")}><Copy size={28}/>Document / Any File</button></div><input ref={inputRef} className="hidden-file" type="file" accept="*/*" onChange={selected}/></div></section>;
+}
+
+function PrintScreen({ printer, pendingFile, setPendingFile, navigate, setError, mode }) {
   const [settings, setSettings] = useState(defaultSettings);
-  const [file, setFile] = useState(null);
+  const file = pendingFile;
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
   const [activeTab, setActiveTab] = useState("General");
+  const [previewUrl, setPreviewUrl] = useState("");
   const fileInputRef = useRef(null);
+  useEffect(() => {
+    if (!file) return setPreviewUrl("");
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
   const update = (key, value) => setSettings((current) => ({ ...current, [key]: value }));
   const chooseFile = async (accept) => {
     if (Capacitor.getPlatform() === "android") {
@@ -119,11 +143,14 @@ function PrintScreen({ printer, navigate, setError, mode }) {
       <div className="dialog-head"><div><span>Print</span><b>{printer?.name}</b></div><div className="dialog-actions"><button className="dialog-cancel" onClick={() => navigate("inspector", printer)}>Cancel</button><button className="dialog-print" onClick={submit} disabled={submitting}>{submitting ? <LoaderCircle className="spin"/> : <Printer size={18}/>} Print</button></div></div>
       <div className="dialog-tabs">{tabs.map((tab) => <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab}</button>)}</div>
       <div className="dialog-body">
+        <div className="preview-pane">{file?.type?.startsWith("image/") && previewUrl ? <img src={previewUrl} alt="Preview"/> : file?.type === "application/pdf" && previewUrl ? <iframe src={previewUrl} title="PDF preview"/> : <div className="file-preview"><Copy size={38}/><b>{file?.name || "No file"}</b></div>}</div>
+        <div className="dialog-settings">
         {activeTab === "General" && <div className="dialog-grid"><label>Printer<select value={printer?.id || ""} readOnly><option value={printer?.id || ""}>{printer?.name}</option></select></label><label>Range<select value={settings.range} onChange={(event) => update("range", event.target.value)}><option value="all">All Pages</option><option value="current">Current Page</option><option value="pages">Pages</option></select></label>{settings.range === "pages" && <label>Pages<input value={settings.pages || ""} onChange={(event) => update("pages", event.target.value)} placeholder="1-3,5"/></label>}<label>Copies<input type="number" min="1" max="99" value={settings.copies} onChange={(event) => update("copies", Number(event.target.value))}/></label></div>}
         {activeTab === "Page Setup" && <div className="dialog-grid"><label>Media<select value={settings.media} onChange={(event) => update("media", event.target.value)}><option value="auto">Auto</option><option value="4x6">4 x 6</option><option value="5x7">5 x 7</option><option value="A4">A4</option>{(printer?.mediaSupported || []).map((item) => <option key={item} value={item}>{item}</option>)}</select></label><label>Picture size<select value={settings.pictureSize} onChange={(event) => update("pictureSize", event.target.value)}><option>4x6</option><option>5x7</option><option>A4</option></select></label><label>Orientation<div className="segmented"><button className={settings.orientation === "portrait" ? "active" : ""} onClick={() => update("orientation", "portrait")}>Portrait</button><button className={settings.orientation === "landscape" ? "active" : ""} onClick={() => update("orientation", "landscape")}>Landscape</button></div></label><label>Scaling<select value={settings.scaling} onChange={(event) => update("scaling", event.target.value)}><option value="fit">Fit</option><option value="fill">Fill</option><option value="none">Actual size</option></select></label></div>}
         {activeTab === "Job" && <div className="dialog-grid"><label>Duplex<select value={settings.duplex} onChange={(event) => update("duplex", event.target.value)}><option value="one-sided">One-sided</option><option value="long-edge">Two-sided long edge</option><option value="short-edge">Two-sided short edge</option></select></label><label><span>Collate</span><input type="checkbox" checked={settings.collate} onChange={(event) => update("collate", event.target.checked)}/></label><label><span>Reverse pages</span><input type="checkbox" checked={settings.reverse} onChange={(event) => update("reverse", event.target.checked)}/></label></div>}
         {activeTab === "Colour" && <div className="dialog-grid"><label>Colour<div className="segmented"><button className={!settings.greyscale ? "active" : ""} onClick={() => update("greyscale", false)}>Colour</button><button className={settings.greyscale ? "active" : ""} onClick={() => update("greyscale", true)}>Greyscale</button></div></label></div>}
-        {activeTab === "Advanced" && <div className="dialog-grid"><div className="file-actions"><button onClick={() => chooseFile("image/*")}>Photo</button><button onClick={() => chooseFile("*/*")}>Document / Any File</button></div><input ref={fileInputRef} className="hidden-file" type="file" accept="*/*" onChange={(event) => setFile(event.target.files?.[0] || null)}/><div className="file-name">{file ? file.name : ""}</div></div>}
+        {activeTab === "Advanced" && <div className="dialog-grid"><div className="file-actions"><button onClick={() => chooseFile("image/*")}>Replace Photo</button><button onClick={() => chooseFile("*/*")}>Replace Document / File</button></div><input ref={fileInputRef} className="hidden-file" type="file" accept="*/*" onChange={(event) => setPendingFile(event.target.files?.[0] || null)}/><div className="file-name">{file ? file.name : ""}</div></div>}
+        </div>
       </div>
       {result && <div className="success"><Wifi size={20}/><div><b>Submitted</b><p>{result.protocol} · {result.jobId} · {result.status}</p></div></div>}
     </div>

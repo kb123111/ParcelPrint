@@ -89,7 +89,7 @@ async function queryIpp(uri, ip) {
 async function queryIppOnce(uri, ip) {
   return new Promise((resolve) => {
     const printer = new ipp.Printer(uri, {});
-    const timeout = setTimeout(() => resolve(null), 1400);
+    const timeout = setTimeout(() => resolve(null), 250);
     try {
       printer.execute("Get-Printer-Attributes", {
         "operation-attributes-tag": {
@@ -140,18 +140,13 @@ export async function discoverIpp(subnet) {
   const localIp = subnet || networkInfo.localIps[0];
   if (!localIp) return [];
   const prefix = localIp.split(".").slice(0, 3).join(".");
-  const batchSize = 32;
-  const found = [];
-  for (let start = 1; start < 255; start += batchSize) {
-    const batch = [];
-    for (let host = start; host < Math.min(start + batchSize, 255); host += 1) {
-      const ip = `${prefix}.${host}`;
-      batch.push(queryIpp(`ipp://${ip}:631/ipp/print`, ip));
-    }
-    const results = await Promise.all(batch);
-    found.push(...results.filter(Boolean));
+  const batch = [];
+  for (let host = 1; host < 255; host += 1) {
+    const ip = `${prefix}.${host}`;
+    batch.push(queryIpp(`ipp://${ip}:631/ipp/print`, ip));
   }
-  return found;
+  const results = await Promise.all(batch);
+  return results.filter(Boolean);
 }
 
 export async function discoverPrinters(subnet) {
