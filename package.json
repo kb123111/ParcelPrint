@@ -1,0 +1,15 @@
+{
+  "name": "remote-photo-print",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": ["server", "frontend"],
+  "scripts": {
+    "dev": "concurrently -n server,frontend -c cyan,magenta \"npm run dev -w server\" \"npm run dev -w frontend\"",
+    "build": "npm run build -w frontend",
+    "start": "npm run start -w server",
+    "check": "npm run check -w server && npm run build -w frontend"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.0"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "remote-photo-print-server",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "check": "node --check src/index.js && node --check src/printer-service.js && node --check src/store.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.5.0",
+    "express": "^5.1.0",
+    "ipp": "^2.0.1",
+    "multer": "^2.0.2",
+    "sharp": "^0.34.2"
+  }
+}
