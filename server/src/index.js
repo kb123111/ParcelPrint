@@ -147,7 +147,7 @@ app.post("/api/print", printLimit, upload.single("photo"), async (request, respo
     let documentFormat = isPdf ? "application/pdf" : mime;
     let convertedPdf;
     if (isImage) {
-      const sizeMap = { "3.5x5": [1400, 2000], "4x6": [1800, 1200], "5x7": [2100, 3000], "8x10": [2400, 3000], "A5": [1748, 2480], "A4": [2480, 3508], "Letter": [2550, 3300], "Legal": [2550, 4200] };
+      const sizeMap = { "3.5x5": [1400, 2000], "4x6": [1800, 1200], "5x7": [2100, 3000], "8x10": [2400, 3000], "11x17": [3300, 5100], "13x19": [3900, 5700], "16x20": [4800, 6000], "20x30": [6000, 9000], "A0": [9933, 14043], "A1": [7016, 9933], "A2": [4961, 7016], "A3": [3508, 4961], "A4": [2480, 3508], "A5": [1748, 2480], "A6": [1240, 1748], "B4": [2953, 4169], "B5": [2079, 2953], "Letter": [2550, 3300], "Legal": [2550, 4200], "Tabloid": [3300, 5100], "Ledger": [5100, 3300], "Executive": [2175, 3150] };
       const [width, height] = sizeMap[settings.pictureSize] || [2480, 3508];
       const pipeline = sharp(request.file.path).rotate().resize(width, height, { fit: "inside", withoutEnlargement: false });
       if (settings.greyscale) pipeline.grayscale();
