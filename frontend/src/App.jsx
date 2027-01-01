@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import mammoth from "mammoth";
 import { ArrowLeft, ChevronRight, CircleAlert, Cloud, Copy, ImagePlus, LoaderCircle, Plus, Printer, RefreshCw, ScanLine, Settings2, Wifi, WifiOff } from "lucide-react";
+import { drainQueue, enqueuePrint, queueCount } from "./queue.js";
 
 const StoragePermission = registerPlugin("StoragePermission");
 
@@ -37,32 +39,60 @@ function App() {
   const [mode, setMode] = useState("offline");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [queueStatus, setQueueStatus] = useState("");
 
   useEffect(() => {
     api("/api/health").then(() => setMode("live")).catch(() => setMode("offline"));
   }, []);
 
   useEffect(() => localStorage.setItem("parcelprint-printers", JSON.stringify(printers)), [printers]);
+  useEffect(() => queueCount().then(setQueuedCount).catch(() => {}), []);
+  useEffect(() => {
+    if (mode !== "live") return;
+    setQueueStatus(queuedCount ? "Sending saved prints..." : "");
+    drainQueue(async (item) => {
+      const form = new FormData();
+      const file = new File([item.file], item.name, { type: item.type });
+      form.append("photo", file);
+      form.append("settings", JSON.stringify(item.settings));
+      form.append("printer", JSON.stringify(item.printer));
+      await api("/api/print", { method: "POST", body: form }, urlFor(item.printer));
+    }).then(async () => { const count = await queueCount(); setQueuedCount(count); setQueueStatus(count ? "Waiting for server" : "Saved prints sent"); }).catch(() => setQueueStatus("Waiting for server"));
+  }, [mode]);
+
+  const queuePrint = async (file, settings, printer) => {
+    await enqueuePrint(file, settings, printer);
+    setQueuedCount(await queueCount());
+    setQueueStatus("Waiting for server. Saved.");
+  };
 
   const navigate = (next, printer) => { setError(""); setSelected(printer || null); setScreen(next); };
   const savePrinter = (printer) => { setPrinters((items) => [printer, ...items.filter((item) => item.id !== printer.id)]); setScreen("home"); };
+  const refreshPrinter = async (printer) => {
+    const data = await api("/api/printers/refresh", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(printer) }, urlFor(printer));
+    setPrinters((items) => items.map((item) => item.id === data.printer.id ? data.printer : item));
+    setSelected(data.printer);
+    return data.printer;
+  };
 
   return <div className="app-shell">
-    <header className="topbar"><button className="brand" onClick={() => navigate("home")}>PARCEL<span>PRINT</span></button><div className="top-status"><span className={`pulse ${mode === "live" ? "live" : ""}`} />{mode === "live" ? "LIVE SERVER" : "SERVER OFFLINE"}</div></header>
+    <header className="topbar"><button className="brand" onClick={() => navigate("home")}>PARCEL<span>PRINT</span></button><div className="top-status"><span className={`pulse ${mode === "live" ? "live" : ""}`} />{mode === "live" ? "SERVER ONLINE" : "SERVER OFFLINE"}{queuedCount > 0 && ` · ${queuedCount} waiting`}{queueStatus && ` · ${queueStatus}`}</div></header>
     <main>
       {error && <div className="error-banner"><CircleAlert size={18} />{error}<button onClick={() => setError("")}>×</button></div>}
       {screen === "home" && <Home printers={printers} navigate={navigate} mode={mode} />}
       {screen === "discover" && <Discover savePrinter={savePrinter} mode={mode} setError={setError} busy={busy} setBusy={setBusy} />}
-      {screen === "inspector" && <Inspector printer={selected} navigate={navigate} />}
+      {screen === "inspector" && <Inspector printer={selected} navigate={navigate} refreshPrinter={refreshPrinter} setError={setError} />}
       {screen === "upload" && <UploadScreen printer={selected} navigate={navigate} setPendingFile={setPendingFile} setError={setError} />}
-      {screen === "print" && <PrintScreen printer={selected} pendingFile={pendingFile} setPendingFile={setPendingFile} navigate={navigate} setError={setError} mode={mode} />}
+      {screen === "print" && <PrintScreen printer={selected} pendingFile={pendingFile} setPendingFile={setPendingFile} navigate={navigate} setError={setError} mode={mode} queuePrint={queuePrint} />}
     </main>
   </div>;
 }
 
 function Home({ printers, navigate, mode }) {
-  return <section className="page"><div className="page-heading"><div><p className="eyebrow">REMOTE PRINT HUB</p><h1>Printer Hub</h1><p>Local print servers, connected by tunnel.</p></div><button className="primary" onClick={() => navigate("discover")}><Plus size={18} />Add Printer</button></div>
-    <div className="status-row"><div><Cloud size={18}/><span>Tunnel connectivity</span><b>{mode === "live" ? "Connected" : "Offline"}</b></div><div><Wifi size={18}/><span>Network mapping</span><b>Auto by bridge</b></div></div>
+  return <section className="page"><div className="page-heading"><div><h1>Printer Hub</h1></div><button className="primary" onClick={() => navigate("discover")}><Plus size={18} />Add Printer</button></div>
+    <div className="how-it-works"><h2>How it works</h2><div><span>1</span><b>Choose a file</b><span>2</span><b>Pick a printer</b><span>3</span><b>Print</b></div></div>
+    <div className="status-row"><div><Cloud size={18}/><span>Server</span><b>{mode === "live" ? "Online" : "Offline"}</b></div><div><Wifi size={18}/><span>Printers</span><b>{printers.length} saved</b></div></div>
     <div className="section-title"><h2>Connected printers</h2><span>{printers.length} devices</span></div>
     <div className="printer-grid">{printers.map((printer) => <button className="printer-card" key={printer.id} onClick={() => navigate("inspector", printer)}><div className="printer-icon"><Printer size={26}/></div><div className="card-top"><span className="protocol">{printer.protocol || "IPP"} / CUPS</span><span className="online"><span/>Online</span></div><h3>{printer.name}</h3><p>{printer.makeModel || "Photo printer"}</p><div className="detail"><span>LOCAL IP</span><b>{printer.ipAddress || printer.localIp || "—"}</b></div><div className="detail"><span>TUNNEL</span><b>{printer.tunnelUrl ? "Auto assigned" : "Pending"}</b></div><div className="card-foot"><span>{printer.bridgeId || "bridge"}</span><ChevronRight size={18}/></div></button>)}</div>
   </section>;
@@ -77,9 +107,11 @@ function Discover({ savePrinter, mode, setError, busy, setBusy }) {
   return <section className="page narrow"><div className="page-heading"><div><p className="eyebrow">NETWORK DISCOVERY</p><h1>Add & Discover</h1><p>Scan the local Wi-Fi for IPP and CUPS devices.</p></div><button className="secondary" onClick={scan} disabled={scanning}><RefreshCw size={18} className={scanning ? "spin" : ""}/>Rescan</button></div><div className="scan-panel"><ScanLine size={38}/><div><h3>{scanning ? "Scanning local network..." : "Discovery complete"}</h3><p>IPP port 631 · CUPS queues · local IP extraction</p></div></div><div className="discover-list">{found.map((printer) => <div className="discover-row" key={printer.id}><div className="printer-icon small"><Printer size={20}/></div><div><h3>{printer.name}</h3><p>{printer.ipAddress || "CUPS queue"} · {printer.protocol}</p></div><button className="secondary" onClick={() => connect(printer)} disabled={busy}>{busy ? <LoaderCircle className="spin"/> : "Connect"}</button></div>)}{!scanning && found.length === 0 && mode === "live" && <div className="empty"><Printer size={24}/><p>No real printers found. Confirm CUPS queues or IPP port 631 access, then rescan.</p></div>}</div></section>;
 }
 
-function Inspector({ printer, navigate }) {
+function Inspector({ printer, navigate, refreshPrinter, setError }) {
+  const [refreshing, setRefreshing] = useState(false);
   if (!printer) return null;
-  return <section className="page"><button className="back" onClick={() => navigate("home")}><ArrowLeft size={18}/>Printer Hub</button><div className="inspector-head"><div className="printer-icon large"><Printer size={34}/></div><div><p className="eyebrow">PRINTER INSPECTOR</p><h1>{printer.name}</h1><p>{printer.makeModel || "Photo printer"}</p></div><button className="primary" onClick={() => navigate("upload", printer)}><ImagePlus size={18}/>Upload & Print</button></div><div className="info-grid"><Info label="LOCAL IP" value={printer.ipAddress || printer.localIp || "—"}/><Info label="PROTOCOL" value={`${printer.protocol || "IPP"} / CUPS`}/><Info label="BRIDGE" value={printer.bridgeId || "wlan0"}/><Info label="TUNNEL" value={printer.tunnelUrl ? "Auto assigned" : "Pending"}/></div>{printer.printerState && <div className="panel state-panel"><h2>Printer state</h2><b>{printer.printerState}</b>{printer.printerStateReasons?.length > 0 && <p>{printer.printerStateReasons.join(", ")}</p>}</div>}{printer.inkLevels?.length > 0 && <div className="panel ink-panel"><h2>Ink / marker levels</h2>{printer.inkLevels.map((ink, index) => <div className="ink-row" key={`${ink.name}-${index}`}><span>{ink.name}{ink.color ? ` · ${ink.color}` : ""}</span><b>{ink.level}%</b><div><i style={{ width: `${Math.max(0, Math.min(100, ink.level))}%` }}/></div></div>)}</div>}{printer.options?.length > 0 && <div className="panel options-panel"><h2>CUPS queue options</h2>{printer.options.map((option) => <div className="option-row" key={option.name}><span>{option.label}</span><b>{option.choices.join(" · ")}</b></div>)}</div>}<div className="two-col"><div className="panel"><h2>Supported options</h2><div className="chips">{(printer.capabilities || ["A4", "4x6", "5x7", "Color", "Greyscale"]).map((item) => <span key={item}>{item}</span>)}</div></div><div className="panel"><h2>Recent print jobs</h2><div className="empty"><Copy size={24}/><p>No print jobs yet. Upload a photo to start.</p></div></div></div></section>;
+  const refresh = async () => { setRefreshing(true); setError(""); try { await refreshPrinter(printer); } catch (error) { setError("Ink levels could not be refreshed."); } finally { setRefreshing(false); } };
+  return <section className="page"><button className="back" onClick={() => navigate("home")}><ArrowLeft size={18}/>Printer Hub</button><div className="inspector-head"><div className="printer-icon large"><Printer size={34}/></div><div><p className="eyebrow">PRINTER INSPECTOR</p><h1>{printer.name}</h1><p>{printer.makeModel || "Photo printer"}</p></div><button className="primary" onClick={() => navigate("upload", printer)}><ImagePlus size={18}/>Upload & Print</button></div><div className="info-grid"><Info label="LOCAL IP" value={printer.ipAddress || printer.localIp || "—"}/><Info label="PROTOCOL" value={`${printer.protocol || "IPP"} / CUPS`}/><Info label="BRIDGE" value={printer.bridgeId || "wlan0"}/><Info label="TUNNEL" value={printer.tunnelUrl ? "Auto assigned" : "Pending"}/></div>{printer.printerState && <div className="panel state-panel"><h2>Printer state</h2><b>{printer.printerState}</b>{printer.printerStateReasons?.length > 0 && <p>{printer.printerStateReasons.join(", ")}</p>}</div>}{printer.inkLevels?.length > 0 && <div className="panel ink-panel"><h2>Ink / marker levels</h2><button className="secondary refresh-button" onClick={refresh} disabled={refreshing}>{refreshing ? <LoaderCircle className="spin"/> : <RefreshCw size={16}/>} Refresh levels</button>{printer.inkLevels.map((ink, index) => <div className="ink-row" key={`${ink.name}-${index}`}><span>{ink.name}{ink.color ? ` · ${ink.color}` : ""}</span><b>{ink.level}%</b><div><i style={{ width: `${Math.max(0, Math.min(100, ink.level))}%` }}/></div></div>)}</div>}{printer.options?.length > 0 && <div className="panel options-panel"><h2>CUPS queue options</h2>{printer.options.map((option) => <div className="option-row" key={option.name}><span>{option.label}</span><b>{option.choices.join(" · ")}</b></div>)}</div>}<div className="two-col"><div className="panel"><h2>Supported options</h2><div className="chips">{(printer.capabilities || ["A4", "4x6", "5x7", "Color", "Greyscale"]).map((item) => <span key={item}>{item}</span>)}</div></div><div className="panel"><h2>Recent print jobs</h2><div className="empty"><Copy size={24}/><p>No print jobs yet. Upload a photo to start.</p></div></div></div></section>;
 }
 
 function Info({ label, value }) { return <div className="info"><span>{label}</span><b>{value}</b></div>; }
@@ -99,20 +131,46 @@ function UploadScreen({ printer, navigate, setPendingFile, setError }) {
   return <section className="upload-page"><button className="back" onClick={() => navigate("inspector", printer)}><ArrowLeft size={18}/>Printer Inspector</button><div className="upload-panel"><h1>Choose a file</h1><p>{printer?.name}</p><div className="upload-actions"><button onClick={() => choose("image/*")}><ImagePlus size={28}/>Photo</button><button onClick={() => choose("*/*")}><Copy size={28}/>Document / Any File</button></div><input ref={inputRef} className="hidden-file" type="file" accept="*/*" onChange={selected}/></div></section>;
 }
 
-function PrintScreen({ printer, pendingFile, setPendingFile, navigate, setError, mode }) {
+function PrintScreen({ printer, pendingFile, setPendingFile, navigate, setError, mode, queuePrint }) {
   const [settings, setSettings] = useState(defaultSettings);
   const file = pendingFile;
   const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState(null);
+  const [statusText, setStatusText] = useState("");
   const [activeTab, setActiveTab] = useState("General");
   const [previewUrl, setPreviewUrl] = useState("");
+  const [previewKind, setPreviewKind] = useState("file");
+  const [previewText, setPreviewText] = useState("");
   const fileInputRef = useRef(null);
   useEffect(() => {
-    if (!file) return setPreviewUrl("");
-    const url = URL.createObjectURL(file);
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
+    let cancelled = false;
+    let objectUrl = "";
+    setPreviewUrl(""); setPreviewText(""); setPreviewKind("file");
+    if (!file) return;
+    const extension = (file.name || "").split(".").pop()?.toLowerCase() || "";
+    const textExtensions = ["txt", "csv", "json", "xml", "html", "htm", "md", "rtf"];
+    const run = async () => {
+      if (file.type?.startsWith("image/")) {
+        objectUrl = URL.createObjectURL(file); setPreviewUrl(objectUrl); setPreviewKind("image");
+      } else if (file.type === "application/pdf" || extension === "pdf") {
+        objectUrl = URL.createObjectURL(file); setPreviewUrl(objectUrl); setPreviewKind("pdf");
+      } else if (extension === "docx") {
+        const result = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+        if (!cancelled) { setPreviewText(result.value || "No text found"); setPreviewKind("text"); }
+      } else if (textExtensions.includes(extension)) {
+        let text = await file.text();
+        if (["html", "htm"].includes(extension)) text = new DOMParser().parseFromString(text, "text/html").body.textContent || "";
+        if (!cancelled) { setPreviewText(text || "No text found"); setPreviewKind("text"); }
+      } else {
+        const form = new FormData(); form.append("file", file);
+        const response = await fetch(`${urlFor(printer)}/api/preview`, { method: "POST", headers: { authorization: `Bearer ${authToken}`, "ngrok-skip-browser-warning": "true" }, body: form });
+        if (!response.ok) throw new Error("Preview unavailable");
+        const blob = await response.blob(); objectUrl = URL.createObjectURL(blob);
+        if (!cancelled) { setPreviewUrl(objectUrl); setPreviewKind("pdf"); }
+      }
+    };
+    run().catch(() => { if (!cancelled) { setPreviewText("Preview unavailable while server is offline."); setPreviewKind("text"); } });
+    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [file, printer]);
   const update = (key, value) => setSettings((current) => ({ ...current, [key]: value }));
   const chooseFile = async (accept) => {
     if (Capacitor.getPlatform() === "android") {
@@ -125,30 +183,43 @@ function PrintScreen({ printer, pendingFile, setPendingFile, navigate, setError,
   };
   const submit = async () => {
     if (!file) return setError("Choose a file first.");
-    setSubmitting(true); setError(""); setResult(null);
+    setSubmitting(true); setError(""); setStatusText("Preparing your file...");
     try {
-      if (mode !== "live") throw new Error("Local print server is offline");
+      if (mode !== "live") {
+        await queuePrint(file, settings, printer);
+        setStatusText("Waiting for server. Saved.");
+        return;
+      }
+      setStatusText("Sending to printer...");
       const form = new FormData();
       form.append("photo", file);
       form.append("settings", JSON.stringify(settings));
       form.append("printer", JSON.stringify(printer));
-      const data = await api("/api/print", { method: "POST", body: form }, urlFor(printer));
-      setResult(data);
-    } catch (error) { setError(error.message); }
-    finally { setSubmitting(false); }
+      await api("/api/print", { method: "POST", body: form }, urlFor(printer));
+      setStatusText("Print sent successfully");
+    } catch (error) {
+      const networkError = error instanceof TypeError || /failed|network|fetch/i.test(error.message || "");
+      if (networkError) {
+        await queuePrint(file, settings, printer);
+        setStatusText("Waiting for server. Saved.");
+      } else {
+        setStatusText("Print failed");
+        setError("The printer could not print this file.");
+      }
+    } finally { setSubmitting(false); }
   };
   const tabs = ["General", "Page Setup", "Job", "Colour", "Advanced"];
   const sizeRatios = { "3.5x5": 0.7, "4x6": 2 / 3, "5x7": 5 / 7, "8x10": 0.8, "A5": 148 / 210, "A4": 210 / 297, "Letter": 8.5 / 11, "Legal": 8.5 / 14 };
   const ratio = sizeRatios[settings.pictureSize] || 2 / 3;
   const previewRatio = settings.orientation === "landscape" ? 1 / ratio : ratio;
   const previewScale = settings.scaling === "fill" ? "cover" : settings.scaling === "none" ? "none" : "contain";
-  const previewStyle = { aspectRatio: `${previewRatio}`, filter: settings.greyscale ? "grayscale(1)" : "none", objectFit: previewScale };
+  const previewStyle = { filter: settings.greyscale ? "grayscale(1)" : "none", objectFit: previewScale };
   return <section className="print-dialog-page">
     <div className="print-dialog">
       <div className="dialog-head"><div><span>Print</span><b>{printer?.name}</b></div><div className="dialog-actions"><button className="dialog-cancel" onClick={() => navigate("inspector", printer)}>Cancel</button><button className="dialog-print" onClick={submit} disabled={submitting}>{submitting ? <LoaderCircle className="spin"/> : <Printer size={18}/>} Print</button></div></div>
       <div className="dialog-tabs">{tabs.map((tab) => <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{tab}</button>)}</div>
       <div className="dialog-body">
-        <div className="preview-pane"><div className="preview-page" style={{ aspectRatio: `${previewRatio}` }}>{file?.type?.startsWith("image/") && previewUrl ? <img src={previewUrl} alt="Preview" style={previewStyle}/> : file?.type === "application/pdf" && previewUrl ? <iframe src={previewUrl} title="PDF preview"/> : <div className="file-preview"><Copy size={38}/><b>{file?.name || "No file"}</b></div>}</div><button className="preview-print" onClick={submit} disabled={submitting}>{submitting ? <LoaderCircle className="spin"/> : <Printer size={18}/>} Print preview</button></div>
+        <div className="preview-pane"><div className="preview-page" style={{ aspectRatio: `${previewRatio}` }}>{previewKind === "image" ? <img src={previewUrl} alt="Preview" style={previewStyle}/> : previewKind === "pdf" ? <iframe src={previewUrl} title="Document preview"/> : previewKind === "text" ? <div className="text-preview">{previewText}</div> : <div className="file-preview"><Copy size={38}/><b>{file?.name || "No file"}</b></div>}</div><button className="preview-print" onClick={submit} disabled={submitting}>{submitting ? <LoaderCircle className="spin"/> : <Printer size={18}/>} Print preview</button></div>
         <div className="dialog-settings">
         {activeTab === "General" && <div className="dialog-grid"><label>Printer<select value={printer?.id || ""} readOnly><option value={printer?.id || ""}>{printer?.name}</option></select></label><label>Range<select value={settings.range} onChange={(event) => update("range", event.target.value)}><option value="all">All Pages</option><option value="current">Current Page</option><option value="pages">Pages</option></select></label>{settings.range === "pages" && <label>Pages<input value={settings.pages || ""} onChange={(event) => update("pages", event.target.value)} placeholder="1-3,5"/></label>}<label>Copies<input type="number" min="1" max="99" value={settings.copies} onChange={(event) => update("copies", Number(event.target.value))}/></label></div>}
         {activeTab === "Page Setup" && <div className="dialog-grid"><label>Media<select value={settings.media} onChange={(event) => update("media", event.target.value)}><option value="auto">Auto</option><option value="3.5x5">3.5 x 5</option><option value="4x6">4 x 6</option><option value="5x7">5 x 7</option><option value="8x10">8 x 10</option><option value="A5">A5</option><option value="A4">A4</option><option value="Letter">Letter</option><option value="Legal">Legal</option>{(printer?.mediaSupported || []).map((item) => <option key={item} value={item}>{item}</option>)}</select></label><label>Picture size<select value={settings.pictureSize} onChange={(event) => update("pictureSize", event.target.value)}><option value="3.5x5">3.5 x 5</option><option value="4x6">4 x 6</option><option value="5x7">5 x 7</option><option value="8x10">8 x 10</option><option value="A5">A5</option><option value="A4">A4</option><option value="Letter">Letter</option><option value="Legal">Legal</option></select></label><label>Orientation<div className="segmented"><button className={settings.orientation === "portrait" ? "active" : ""} onClick={() => update("orientation", "portrait")}>Portrait</button><button className={settings.orientation === "landscape" ? "active" : ""} onClick={() => update("orientation", "landscape")}>Landscape</button></div></label><label>Scaling<select value={settings.scaling} onChange={(event) => update("scaling", event.target.value)}><option value="fit">Fit</option><option value="fill">Fill</option><option value="none">Actual size</option></select></label></div>}
@@ -157,18 +228,9 @@ function PrintScreen({ printer, pendingFile, setPendingFile, navigate, setError,
         {activeTab === "Advanced" && <div className="dialog-grid"><div className="file-actions"><button onClick={() => chooseFile("image/*")}>Replace Photo</button><button onClick={() => chooseFile("*/*")}>Replace Document / File</button></div><input ref={fileInputRef} className="hidden-file" type="file" accept="*/*" onChange={(event) => setPendingFile(event.target.files?.[0] || null)}/><div className="file-name">{file ? file.name : ""}</div></div>}
         </div>
       </div>
-      {result && <div className="success"><Wifi size={20}/><div><b>Submitted</b><p>{result.protocol} · {result.jobId} · {result.status}</p></div></div>}
+      {statusText && <div className={`status-banner ${statusText.includes("failed") ? "failed" : ""}`}><b>{statusText}</b></div>}
     </div>
   </section>;
-}
-
-function LegacyPrintScreen({ printer, navigate, setError, mode }) {
-  const [settings, setSettings] = useState(defaultSettings);
-  const [file, setFile] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState(null);
-  const submit = async () => { if (!file) return setError("Choose a photo first."); setSubmitting(true); setError(""); setResult(null); try { if (mode !== "live") throw new Error("Local print server is offline"); const form = new FormData(); form.append("photo", file); form.append("settings", JSON.stringify(settings)); form.append("printer", JSON.stringify(printer)); const data = await api("/api/print", { method: "POST", body: form }, urlFor(printer)); setResult(data); } catch (error) { setError(error.message); } finally { setSubmitting(false); } };
-  return <section className="page narrow"><button className="back" onClick={() => navigate("inspector", printer)}><ArrowLeft size={18}/>Printer Inspector</button><div className="page-heading"><div><p className="eyebrow">UPLOAD & PRINT</p><h1>{printer?.name}</h1><p>Photo settings are applied on the local print server.</p></div></div><label className="dropzone"><input type="file" accept="image/*" onChange={(event) => setFile(event.target.files?.[0] || null)}/><ImagePlus size={34}/><b>{file ? file.name : "Choose a photo"}</b><span>JPEG, PNG or HEIC · max 25 MB</span></label><div className="settings"><label>Picture size<select value={settings.pictureSize} onChange={(event) => setSettings({...settings, pictureSize: event.target.value})}><option>4x6</option><option>5x7</option><option>A4</option></select></label><label>Copies<input type="number" min="1" max="20" value={settings.copies} onChange={(event) => setSettings({...settings, copies: Number(event.target.value)})}/></label><label>Orientation<div className="segmented"><button className={settings.orientation === "portrait" ? "active" : ""} onClick={() => setSettings({...settings, orientation: "portrait"})}>Portrait</button><button className={settings.orientation === "landscape" ? "active" : ""} onClick={() => setSettings({...settings, orientation: "landscape"})}>Landscape</button></div></label><label>Color mode<div className="segmented"><button className={!settings.greyscale ? "active" : ""} onClick={() => setSettings({...settings, greyscale: false})}>Color</button><button className={settings.greyscale ? "active" : ""} onClick={() => setSettings({...settings, greyscale: true})}>Greyscale</button></div></label></div><button className="primary print-button" onClick={submit} disabled={submitting}>{submitting ? <LoaderCircle className="spin"/> : <Printer size={18}/>} {submitting ? "Sending..." : "Send to local server"}</button>{result && <div className="success"><Wifi size={20}/><div><b>Print job submitted</b><p>{result.protocol} · {result.jobId} · {result.status}</p></div></div>}</section>;
 }
 
 export default App;

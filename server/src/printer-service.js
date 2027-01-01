@@ -138,6 +138,10 @@ export async function enrichCupsPrinter(printer) {
   return { ...printer, options, ...details };
 }
 
+export async function refreshIppPrinter(printer) {
+  return queryIpp(printer.target, printer.ipAddress || "", false);
+}
+
 export async function discoverIpp(subnet) {
   const networkInfo = await getNetworkInfo();
   const localIp = subnet || networkInfo.localIps[0];

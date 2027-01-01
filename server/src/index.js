@@ -1,21 +1,24 @@
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
 import multer from "multer";
 import sharp from "sharp";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { copyFile, mkdir, readFile, rm, unlink } from "node:fs/promises";
 import { assignTunnel, listPrinters, readStore, savePrinter } from "./store.js";
-import { discoverPrinters, enrichCupsPrinter, getNetworkInfo, printWithCups, printWithIpp } from "./printer-service.js";
+import { discoverPrinters, enrichCupsPrinter, getNetworkInfo, printWithCups, printWithIpp, refreshIppPrinter } from "./printer-service.js";
 
 const app = express();
 const upload = multer({ dest: tmpdir(), limits: { fileSize: 100 * 1024 * 1024 } });
 const port = Number(process.env.PORT || 8000);
-const authToken = process.env.PRINT_SERVER_TOKEN || "change-me";
+const authToken = process.env.PRINT_SERVER_TOKEN;
+if (!authToken || authToken.length < 64) throw new Error("PRINT_SERVER_TOKEN must be at least 64 characters");
 const execFileAsync = promisify(execFile);
 
 async function convertDocumentToPdf(inputPath, originalName) {
@@ -43,14 +46,26 @@ async function resolveNgrokUrl() {
   }
 }
 
-app.use(cors({ origin: process.env.CORS_ORIGIN || "*" }));
+app.set("trust proxy", 1);
+app.use(helmet({ crossOriginResourcePolicy: false }));
+const allowedOrigins = new Set((process.env.CORS_ORIGIN || "http://localhost:5173").split(",").map((origin) => origin.trim()).filter(Boolean));
+app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)), credentials: false }));
 app.use(express.json({ limit: "2mb" }));
+app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 120, standardHeaders: "draft-8", legacyHeaders: false }));
+const printLimit = rateLimit({ windowMs: 60 * 1000, limit: 10, standardHeaders: "draft-8", legacyHeaders: false });
+
+function safeTokenMatches(value) {
+  if (!value || typeof value !== "string") return false;
+  const provided = Buffer.from(value);
+  const expected = Buffer.from(authToken);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
 
 app.use((request, response, next) => {
   if (request.path === "/api/health") return next();
-  if (request.headers.authorization !== `Bearer ${authToken}` && request.headers["x-print-token"] !== authToken) {
-    return response.status(401).json({ error: "Unauthorized" });
-  }
+  const bearer = request.headers.authorization?.startsWith("Bearer ") ? request.headers.authorization.slice(7) : "";
+  const provided = bearer || request.headers["x-print-token"];
+  if (!safeTokenMatches(provided)) return response.status(401).json({ error: "Unauthorized" });
   next();
 });
 
@@ -64,12 +79,39 @@ app.get("/api/network", async (_request, response) => {
 
 app.get("/api/printers", async (_request, response) => response.json({ printers: await listPrinters() }));
 
+app.post("/api/preview", upload.single("file"), async (request, response) => {
+  let conversionDir;
+  try {
+    if (!request.file) return response.status(400).json({ error: "File is required" });
+    const converted = await convertDocumentToPdf(request.file.path, request.file.originalname);
+    conversionDir = converted.conversionDir;
+    const buffer = await readFile(converted.pdfPath);
+    response.setHeader("Content-Type", "application/pdf");
+    response.setHeader("Cache-Control", "no-store");
+    response.send(buffer);
+  } catch (error) {
+    response.status(500).json({ error: "This file cannot be previewed" });
+  } finally {
+    if (request.file) await unlink(request.file.path).catch(() => {});
+    if (conversionDir) await rm(conversionDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 app.post("/api/printers/discover", async (request, response) => {
   try {
     const printers = await discoverPrinters(request.body?.subnet);
     response.json({ printers });
   } catch (error) {
     response.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/printers/refresh", async (request, response) => {
+  try {
+    const refreshed = request.body.protocol === "CUPS" ? await enrichCupsPrinter(request.body) : await refreshIppPrinter(request.body);
+    response.json({ printer: { ...request.body, ...refreshed } });
+  } catch (error) {
+    response.status(500).json({ error: "Printer details could not be refreshed" });
   }
 });
 
@@ -92,7 +134,7 @@ app.post("/api/printers/save", async (request, response) => {
   }
 });
 
-app.post("/api/print", upload.single("photo"), async (request, response) => {
+app.post("/api/print", printLimit, upload.single("photo"), async (request, response) => {
   let tempPath;
   let conversionDir;
   try {
